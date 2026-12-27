@@ -7,10 +7,11 @@ Run: python3.11 -m pytest tests/test_fpr.py -v
 Requires: detection server on port 5001
 """
 import json
+import os
 import urllib.request
 import pytest
 
-SERVER = "http://127.0.0.1:5001/analyze"
+SERVER = os.environ.get("DETECTOR_URL", "http://127.0.0.1:5001/analyze")
 
 
 def get_prediction(text: str) -> tuple:

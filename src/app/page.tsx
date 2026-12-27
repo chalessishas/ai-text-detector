@@ -301,7 +301,7 @@ export default function LandingPage() {
                 num: "02",
                 title: "Humanizer",
                 description:
-                  "50 million real human sentences. 11 replacement strategies. From full sentence swaps to subtle phrase adjustments. You choose the approach.",
+                  "50 million real human sentences. 7 corpus-grounded replacement strategies. From full sentence swaps to subtle phrase adjustments. You choose the approach.",
                 accent: "#22c55e",
                 href: "/app",
               },
@@ -459,7 +459,7 @@ export default function LandingPage() {
             {[
               { value: 50, suffix: "M", label: "Human sentences in corpus" },
               { value: 5, suffix: "", label: "Detection signals" },
-              { value: 11, suffix: "", label: "Humanization strategies" },
+              { value: 7, suffix: "", label: "Humanization strategies" },
               { value: 7, suffix: "", label: "Writing trait dimensions" },
             ].map((s) => (
               <div key={s.label} className="text-center">

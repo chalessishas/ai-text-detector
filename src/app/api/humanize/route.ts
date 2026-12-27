@@ -106,7 +106,7 @@ async function adversarialParaphrase(text: string): Promise<AdversarialResult> {
         { role: "user", content: `${emphasis}\n\nRewrite this text:\n\n${current}` },
       ],
       temperature: 0.8 + i * 0.1, // increase randomness each iteration
-      max_tokens: Math.max(text.length * 2, 2000),
+      max_tokens: Math.min(Math.max(Math.ceil(text.length / 2), 1000), 8192),
     });
 
     const rewritten = completion.choices[0]?.message?.content?.trim();
@@ -135,7 +135,13 @@ async function adversarialParaphrase(text: string): Promise<AdversarialResult> {
 
 export async function POST(req: NextRequest) {
   try {
-    const { text, method } = await req.json();
+    let body: { text?: unknown; method?: unknown };
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+    const { text, method } = body ?? {};
 
     if (!text || typeof text !== "string" || text.trim().length === 0) {
       return NextResponse.json({ error: "Text is required" }, { status: 400 });

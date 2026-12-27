@@ -19,6 +19,7 @@ import { EXPAND_SYSTEM_PROMPT } from "@/lib/prompts/writing/expand";
 import { DAILY_TIP_SYSTEM_PROMPT } from "@/lib/prompts/writing/daily-tip";
 import { LAB_REWRITE_SYSTEM_PROMPT } from "@/lib/prompts/writing/lab-rewrite";
 import { selectStaticTip } from "@/lib/writing/daily-tips";
+import { BLOCK_SYSTEM_PROMPTS, type BlockType } from "@/lib/writing/blocks";
 import { AUTO_PROMPTS } from "@/lib/prompts/writing/auto-prompts";
 import type { AutoExecuteResponse, GrammarOutput, PipelineOutputs } from "@/lib/writing/types";
 
@@ -69,14 +70,37 @@ async function handleGuideStep(body: WritingAssistRequest): Promise<NextResponse
 
 async function handleGuideDialogue(body: WritingAssistRequest): Promise<NextResponse> {
   const client = getClient();
-  const { messages = [], document } = body;
+  const { messages = [], document, blockType, topic, genre } = body;
 
-  // Always use server-defined system prompt — never accept client overrides
-  const systemPrompt = GUIDE_DIALOGUE_SYSTEM_PROMPT;
+  if (!Array.isArray(messages) || messages.length > 100) {
+    return NextResponse.json({ error: "Invalid or too many messages (max 100)" }, { status: 400 });
+  }
+
+  // Always use server-defined system prompt — never accept client overrides.
+  // If a valid blockType is provided, select its server-defined Socratic prompt.
+  let systemPrompt = GUIDE_DIALOGUE_SYSTEM_PROMPT;
+  if (
+    typeof blockType === "string" &&
+    Object.prototype.hasOwnProperty.call(BLOCK_SYSTEM_PROMPTS, blockType)
+  ) {
+    const blockPrompt = BLOCK_SYSTEM_PROMPTS[blockType as BlockType];
+    if (blockPrompt) {
+      systemPrompt = blockPrompt;
+    }
+  }
 
   const llmMessages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: "system", content: systemPrompt },
   ];
+
+  if (topic || genre) {
+    const safeTopic = typeof topic === "string" ? topic.slice(0, 300) : "";
+    const safeGenre = typeof genre === "string" ? genre.slice(0, 50) : "essay";
+    llmMessages.push({
+      role: "user",
+      content: `[Context] Genre: ${safeGenre}${safeTopic ? ` | Topic: ${safeTopic}` : ""}`,
+    });
+  }
 
   if (document) {
     llmMessages.push({
@@ -86,9 +110,10 @@ async function handleGuideDialogue(body: WritingAssistRequest): Promise<NextResp
   }
 
   for (const msg of messages) {
+    if (!msg || typeof msg.content !== "string") continue;
     // Only allow user/assistant roles — block system role injection
     const role = msg.role === "assistant" ? "assistant" : "user";
-    llmMessages.push({ role, content: msg.content });
+    llmMessages.push({ role, content: msg.content.slice(0, 8000) });
   }
 
   const res = await client.chat.completions.create({
@@ -183,8 +208,11 @@ async function handleDailyTip(body: WritingAssistRequest): Promise<NextResponse>
 async function handleLabRewrite(body: WritingAssistRequest): Promise<NextResponse> {
   const { temperatures, text } = body;
 
-  if (!text) {
+  if (!text || typeof text !== "string" || !text.trim()) {
     return NextResponse.json({ error: "Text is required" }, { status: 400 });
+  }
+  if (text.length > MAX_DOCUMENT_LENGTH) {
+    return NextResponse.json({ error: "Text too long (max 20,000 chars)" }, { status: 400 });
   }
   if (
     !temperatures ||
@@ -254,7 +282,7 @@ async function handleAutoExecute(body: WritingAssistRequest): Promise<NextRespon
     return NextResponse.json({ error: `No auto prompt for ${blockType} (key: ${promptKey})` }, { status: 400 });
   }
 
-  const userContext = buildAutoContext(blockType, genre!, effectiveTopic, lang, document, previousOutputs);
+  const userContext = buildAutoContext(blockType, genre ?? "essay", effectiveTopic, lang, document, previousOutputs);
   const useJson = JSON_BLOCKS.has(blockType);
 
   const res = await client.chat.completions.create({
@@ -356,12 +384,20 @@ const MAX_DOCUMENT_LENGTH = 20_000;
 
 export async function POST(req: NextRequest) {
   try {
-    const body: WritingAssistRequest = await req.json();
-    const { action } = body;
+    let body: WritingAssistRequest;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+    const { action } = body ?? {};
 
     // Input length validation
     if (body.document && body.document.length > MAX_DOCUMENT_LENGTH) {
       return NextResponse.json({ error: "Document too long (max 20,000 chars)" }, { status: 400 });
+    }
+    if (body.text && body.text.length > MAX_DOCUMENT_LENGTH) {
+      return NextResponse.json({ error: "Text too long (max 20,000 chars)" }, { status: 400 });
     }
 
     switch (action) {

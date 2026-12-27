@@ -93,14 +93,23 @@ ADV_AVG_OUTPUT_TOKENS = 400
 # ---------------------------------------------------------------------------
 
 HUMAN_SOURCES = [
-    # --- Daily Communication ---
+    # --- Daily Communication & ESL/QA (deduplicated per STATUS.md) ---
     {
         "name": "yahoo_answers",
         "hf_path": "community-datasets/yahoo_answers_topics",
         "hf_name": None,
         "text_field": "best_answer",
-        "domain": "qa",
-        "target": 10_000,
+        "domain": "esl_qa",
+        "target": 15_000,
+        "split": "train",
+    },
+    {
+        "name": "eli5_answers",
+        "hf_path": "sentence-transformers/eli5",
+        "hf_name": None,
+        "text_field": "answer",
+        "domain": "esl_qa",
+        "target": 15_000,
         "split": "train",
     },
     {
@@ -113,21 +122,12 @@ HUMAN_SOURCES = [
         "split": "train",
     },
     {
-        "name": "cnn_news_extra",
-        "hf_path": "abisee/cnn_dailymail",
-        "hf_name": "3.0.0",
-        "text_field": "article",
-        "domain": "news",
-        "target": 30_000,
-        "split": "test",
-    },
-    {
         "name": "openwebtext",
         "hf_path": "Skylion007/openwebtext",
         "hf_name": None,
         "text_field": "text",
         "domain": "web_reddit",
-        "target": 30_000,
+        "target": 40_000,
         "split": "train",
     },
     {
@@ -136,18 +136,18 @@ HUMAN_SOURCES = [
         "hf_name": None,
         "text_field": "Body",
         "domain": "forum",
-        "target": 20_000,
+        "target": 25_000,
         "split": "train",
     },
 
-    # --- Creative Writing ---
+    # --- Creative Writing (deduplicated: PG19 x1, Gutenberg x1) ---
     {
         "name": "pg19_literature",
         "hf_path": "emozilla/pg19",
         "hf_name": None,
         "text_field": "text",
         "domain": "literature",
-        "target": 30_000,
+        "target": 35_000,
         "split": "train",
     },
     {
@@ -156,7 +156,7 @@ HUMAN_SOURCES = [
         "hf_name": None,
         "text_field": "TEXT",
         "domain": "literature",
-        "target": 15_000,
+        "target": 25_000,
         "split": "train",
     },
     {
@@ -195,7 +195,7 @@ HUMAN_SOURCES = [
         "hf_name": None,
         "text_field": "context",
         "domain": "encyclopedia",
-        "target": 20_000,
+        "target": 25_000,
         "split": "train",
     },
     {
@@ -203,19 +203,19 @@ HUMAN_SOURCES = [
         "hf_path": "qwedsacf/ivypanda-essays",
         "hf_name": None,
         "text_field": "TEXT",
-        "domain": "creative_nonfiction",
-        "target": 10_000,
+        "domain": "student_essay",
+        "target": 15_000,
         "split": "train",
     },
 
-    # --- Academic Writing ---
+    # --- Academic & Student Writing (H2 fixed: full_text from PERSUADE 2.0) ---
     {
         "name": "persuade_student_essays",
-        "hf_path": "ChristophSchuhmann/essays-with-instructions",
+        "hf_path": "nlpatunt/D_persuade_2",
         "hf_name": None,
-        "text_field": "titles",
+        "text_field": "full_text",
         "domain": "student_essay",
-        "target": 10_000,
+        "target": 15_000,
         "split": "train",
     },
     {
@@ -237,14 +237,14 @@ HUMAN_SOURCES = [
         "split": "train",
     },
 
-    # --- News / Media ---
+    # --- News / Media (deduplicated: CNN x1, AG News x1) ---
     {
         "name": "cnn_dailymail",
         "hf_path": "abisee/cnn_dailymail",
         "hf_name": "3.0.0",
         "text_field": "article",
         "domain": "news",
-        "target": 30_000,
+        "target": 35_000,
         "split": "train",
     },
     {
@@ -262,9 +262,9 @@ HUMAN_SOURCES = [
         "hf_name": None,
         "text_field": "short_description",
         "domain": "news_headline",
-        "target": 15_000,
+        "target": 10_000,
         "split": "train",
-        "min_words_override": 15,
+        "min_words_override": 30,
     },
     {
         "name": "ag_news",
@@ -285,7 +285,7 @@ HUMAN_SOURCES = [
         "split": "train",
     },
 
-    # --- Business / Professional ---
+    # --- Business / Reviews / Professional (deduplicated: IMDB x1, Yelp x1, TripAdvisor x1) ---
     {
         "name": "product_descriptions_ads",
         "hf_path": "llm-wizard/Product-Descriptions-and-Ads",
@@ -301,17 +301,8 @@ HUMAN_SOURCES = [
         "hf_name": None,
         "text_field": "text",
         "domain": "movie_review",
-        "target": 15_000,
+        "target": 25_000,
         "split": "train",
-    },
-    {
-        "name": "imdb_reviews_extra",
-        "hf_path": "stanfordnlp/imdb",
-        "hf_name": None,
-        "text_field": "text",
-        "domain": "reviews",
-        "target": 20_000,
-        "split": "unsupervised",
     },
     {
         "name": "yelp_reviews",
@@ -319,7 +310,7 @@ HUMAN_SOURCES = [
         "hf_name": None,
         "text_field": "text",
         "domain": "reviews",
-        "target": 15_000,
+        "target": 20_000,
         "split": "train",
     },
     {
@@ -359,16 +350,7 @@ HUMAN_SOURCES = [
         "split": "train",
     },
 
-    # --- Legal / Government ---
-    {
-        "name": "ag_news_extra",
-        "hf_path": "fancyzhx/ag_news",
-        "hf_name": None,
-        "text_field": "text",
-        "domain": "news_brief",
-        "target": 15_000,
-        "split": "test",
-    },
+    # --- Legal / Government / Literature ---
     {
         "name": "booksum",
         "hf_path": "kmfoda/booksum",
@@ -387,17 +369,8 @@ HUMAN_SOURCES = [
         "target": 10_000,
         "split": "train",
     },
-    {
-        "name": "squad_extra",
-        "hf_path": "rajpurkar/squad",
-        "hf_name": None,
-        "text_field": "context",
-        "domain": "encyclopedia",
-        "target": 15_000,
-        "split": "validation",
-    },
 
-    # --- Medical / Health ---
+    # --- Medical / Health (M4: synthetic_clinical_notes removed) ---
     {
         "name": "medical_meadow",
         "hf_path": "medalpaca/medical_meadow_medical_flashcards",
@@ -417,19 +390,8 @@ HUMAN_SOURCES = [
         "target": 10_000,
         "split": "train",
     },
-    # REMOVED: synthetic_clinical_notes — Asclepius is AI-generated data,
-    # was incorrectly labeled as human (label=0). Discovered in adversarial review 2026-04-06.
-    {
-        "name": "yelp_extra",
-        "hf_path": "Yelp/yelp_review_full",
-        "hf_name": None,
-        "text_field": "text",
-        "domain": "reviews",
-        "target": 5_000,
-        "split": "test",
-    },
 
-    # --- Technical / Engineering ---
+    # --- Technical / Lifestyle / Education ---
     {
         "name": "medium_articles",
         "hf_path": "fabiochiu/medium-articles",
@@ -439,44 +401,13 @@ HUMAN_SOURCES = [
         "target": 15_000,
         "split": "train",
     },
-
-    # --- Religious / Philosophy ---
-    {
-        "name": "gutenberg_extra",
-        "hf_path": "sedthh/gutenberg_english",
-        "hf_name": None,
-        "text_field": "TEXT",
-        "domain": "classic_literature",
-        "target": 10_000,
-        "split": "train",
-    },
-    {
-        "name": "openwebtext_extra",
-        "hf_path": "Skylion007/openwebtext",
-        "hf_name": None,
-        "text_field": "text",
-        "domain": "web_diverse",
-        "target": 20_000,
-        "split": "train",
-    },
-
-    # --- Lifestyle ---
-    {
-        "name": "tripadvisor_extra",
-        "hf_path": "argilla/tripadvisor-hotel-reviews",
-        "hf_name": None,
-        "text_field": "text",
-        "domain": "travel_review",
-        "target": 10_000,
-        "split": "train",
-    },
     {
         "name": "tripadvisor_reviews",
         "hf_path": "argilla/tripadvisor-hotel-reviews",
         "hf_name": None,
         "text_field": "text",
-        "domain": "travel",
-        "target": 10_000,
+        "domain": "travel_review",
+        "target": 15_000,
         "split": "train",
     },
     {
@@ -489,17 +420,6 @@ HUMAN_SOURCES = [
         "split": "train",
         "min_words_override": 30,
     },
-
-    # --- Education ---
-    {
-        "name": "cnn_extra",
-        "hf_path": "abisee/cnn_dailymail",
-        "hf_name": "3.0.0",
-        "text_field": "article",
-        "domain": "news",
-        "target": 15_000,
-        "split": "validation",
-    },
     {
         "name": "exams_mcq",
         "hf_path": "mhardalov/exams",
@@ -508,27 +428,7 @@ HUMAN_SOURCES = [
         "domain": "exam",
         "target": 5_000,
         "split": "train",
-        "min_words_override": 20,
-    },
-
-    # --- Historical ---
-    {
-        "name": "pg19_extra",
-        "hf_path": "emozilla/pg19",
-        "hf_name": None,
-        "text_field": "text",
-        "domain": "classic_literature",
-        "target": 15_000,
-        "split": "validation",
-    },
-    {
-        "name": "openwebtext_hist",
-        "hf_path": "Skylion007/openwebtext",
-        "hf_name": None,
-        "text_field": "text",
-        "domain": "web_diverse",
-        "target": 10_000,
-        "split": "train",
+        "min_words_override": 30,
     },
 ]
 
@@ -644,8 +544,9 @@ ADVERSARIAL_ATTACKS = {
 
 def text_hash(text):
     # type: (str) -> str
-    """MD5 hash of first 200 chars for dedup."""
-    return hashlib.md5(text[:200].encode("utf-8", errors="replace")).hexdigest()
+    """Normalized MD5 hash of first 200 chars (lowercased, whitespace-collapsed) for dedup."""
+    norm = " ".join(text.lower().split())
+    return hashlib.md5(norm[:200].encode("utf-8", errors="replace")).hexdigest()
 
 
 def word_count(text):

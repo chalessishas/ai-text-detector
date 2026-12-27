@@ -747,19 +747,57 @@ class Humanizer:
 
 # ── HTTP Server ──────────────────────────────────────────────────────────────
 
-class Handler(BaseHTTPRequestHandler):
-    def do_POST(self):
-        length = int(self.headers.get('Content-Length', 0))
-        body = json.loads(self.rfile.read(length))
-        text = body.get('text', '').strip()
-        top_k = body.get('topK', 20)
+MAX_BODY_BYTES = 10_000_000  # 10 MB body limit
 
-        if not text:
-            self._respond({'error': 'No text provided'})
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/health':
+            self._respond({
+                'status': 'ok',
+                'corpus_size': len(self.server.humanizer.sentences),
+            })
+            return
+        self._respond({'error': 'Use POST /humanize or GET /health'}, status=404)
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+        except ValueError:
+            self._respond({'error': 'Invalid Content-Length'}, status=400)
+            return
+        if length < 0:
+            self._respond({'error': 'Invalid Content-Length'}, status=400)
+            return
+        if length > MAX_BODY_BYTES:
+            self._respond({'error': 'Request body too large'}, status=413)
+            return
+        try:
+            raw = self.rfile.read(length) if length > 0 else b''
+            body = json.loads(raw) if raw else {}
+        except (json.JSONDecodeError, ValueError):
+            self._respond({'error': 'Invalid JSON body'}, status=400)
+            return
+        if not isinstance(body, dict):
+            self._respond({'error': 'JSON object expected'}, status=400)
             return
 
-        result = self.server.humanizer.humanize(text, top_k=top_k)
-        self._respond(result)
+        raw_text = body.get('text', '')
+        text = raw_text.strip() if isinstance(raw_text, str) else ''
+        try:
+            top_k = max(1, min(int(body.get('topK', 20)), 100))
+        except (TypeError, ValueError):
+            top_k = 20
+
+        if not text:
+            self._respond({'error': 'No text provided'}, status=400)
+            return
+
+        try:
+            result = self.server.humanizer.humanize(text, top_k=top_k)
+            self._respond(result)
+        except Exception as e:
+            self._respond({'error': str(e)}, status=500)
 
     def do_OPTIONS(self):
         self.send_response(200)

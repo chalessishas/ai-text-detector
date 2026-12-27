@@ -1,21 +1,30 @@
 # AI Text X-Ray — Python dependencies
 # Install: pip install -r requirements.txt
-# Requires Python 3.11 (FAISS compatibility)
+# Note: Python 3.11/3.12 recommended (FAISS compatibility varies by platform)
 
 # Detection server (perplexity.py)
 numpy
 torch
 transformers
+sentencepiece
+protobuf
 scipy
+scikit-learn
+xgboost
 llama-cpp-python==0.3.16
 
-# LR model training (train_lr_local.py)
-scikit-learn
+# Training & evaluation (train_runpod_v6.py, eval_holdout_v6.py)
+datasets
+accelerate
 
 # Humanizer server (humanizer.py)
 faiss-cpu
 spacy
 sentence-transformers
 
+# Testing
+pytest
+
 # Dataset generation (generate_dataset.py) — optional
 # openai
+# anthropic

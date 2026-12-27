@@ -7,10 +7,11 @@ Requires detection server running on port 5001:
   python3.11 scripts/perplexity.py
 """
 import json
+import os
 import urllib.request
 import pytest
 
-SERVER = "http://127.0.0.1:5001/analyze"
+SERVER = os.environ.get("DETECTOR_URL", "http://127.0.0.1:5001/analyze")
 
 
 def analyze(text: str) -> dict:

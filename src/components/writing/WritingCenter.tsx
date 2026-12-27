@@ -25,7 +25,7 @@ import {
   incrementGenreExperience,
 } from "@/lib/writing/storage";
 import { selectStaticTip } from "@/lib/writing/daily-tips";
-import type { BlockInstance, BlockType, BlockCategory } from "@/lib/writing/blocks";
+import type { BlockInstance, BlockCategory } from "@/lib/writing/blocks";
 import { getBlockDef, createBlockInstance, PHASE_TRANSITION_PROMPTS } from "@/lib/writing/blocks";
 import { apiCall } from "@/lib/writing/api";
 import Editor, { type EditorHandle } from "./Editor";
@@ -166,7 +166,8 @@ export default function WritingCenter() {
       if (saved.draft.messages.length) setMessages(saved.draft.messages);
       if (saved.draft.annotations.length) setAnnotations(saved.draft.annotations);
       // If board has a draft block, activate it; otherwise just go to editor
-      const draftBlock = board.find((b) => b.type === "draft");
+      const savedBoard = loadBoard();
+      const draftBlock = savedBoard.find((b) => b.type === "draft");
       if (draftBlock) {
         setActiveBlockId(draftBlock.id);
         updateBlockStatus(draftBlock.id, "active");
@@ -511,7 +512,11 @@ export default function WritingCenter() {
   }
 
   function handleLabYourTurn(coldText: string, labTopic: string) {
-    setDocument(`<p>${coldText}</p>`);
+    const escaped = coldText
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    setDocument(`<p>${escaped}</p>`);
     setTopic(labTopic);
     setAnnotations([]);
     setStepCards([]);
@@ -678,7 +683,7 @@ export default function WritingCenter() {
           >
             ← Board
           </button>
-          {board.map((block, idx) => {
+          {board.map((block) => {
             const def = getBlockDef(block.type);
             const isActive = block.id === activeBlockId;
             return (

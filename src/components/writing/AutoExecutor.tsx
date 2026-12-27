@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback, useMemo } from "react";
+import { useState, useRef, useCallback, useMemo, useEffect } from "react";
 import type { BlockType } from "@/lib/writing/blocks";
 import { getBlockDef } from "@/lib/writing/blocks";
 import type {
@@ -49,6 +49,7 @@ export default function AutoExecutor({ board, genre, topic, language, onExit }: 
   const [showLog, setShowLog] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const editorRef = useRef<EditorHandle>(null);
+  const startedRef = useRef(false);
   const [autoDocVersion, setAutoDocVersion] = useState(0);
 
   const currentBlock = board[currentIndex];
@@ -80,7 +81,7 @@ export default function AutoExecutor({ board, genre, topic, language, onExit }: 
       });
       setAiOptions(res.optionsResult || res.textResult || "");
       setLoadingOptions(false);
-    } catch (err) {
+    } catch {
       setLoadingOptions(false);
       // Options generation failed — let user provide input manually
       setAiOptions(language === "zh" ? "(AI 生成选项失败，请手动输入)" : "(Failed to generate options — please type manually)");
@@ -193,6 +194,14 @@ export default function AutoExecutor({ board, genre, topic, language, onExit }: 
     setAutoDocVersion((v) => v + 1);
     setStatus("done");
   }, [board, executeBlock, fetchOptions]);
+
+  // Kick off pipeline on mount so non-checkpoint first blocks execute
+  // and options-checkpoint first blocks immediately fetch AI options.
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    runUntilCheckpoint(0, {}, "");
+  }, [runUntilCheckpoint]);
 
   function handleCheckpointSubmit() {
     if (!checkpointInput.trim()) return;

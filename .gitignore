@@ -53,9 +53,19 @@ next-env.d.ts
 /models/detector_v3_old/
 /models/detector_v4/
 /models/detector_v5/
+/models/detector_v6/
 /models/desklib_cache/
 /models/calibration.json
 /models/perplexity_lr.pkl
+*.tar.gz
+
+# python / local artifacts
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data_v6_work/
+supplement_v6_shards/
 
 # nested repos
 /scripts/adversarial-paraphrasing/

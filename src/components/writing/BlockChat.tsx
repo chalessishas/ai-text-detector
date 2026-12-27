@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import type { BlockDef, BlockInstance } from "@/lib/writing/blocks";
-import { getBlockDef, BLOCK_SYSTEM_PROMPTS } from "@/lib/writing/blocks";
+import { getBlockDef } from "@/lib/writing/blocks";
 import { apiCall } from "@/lib/writing/api";
 import type { ChatMessage } from "@/lib/writing/types";
 
@@ -30,7 +30,7 @@ export default function BlockChat({
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Opening message on mount
+  // Opening message on mount (block.id is keyed by parent so this runs once per block)
   useEffect(() => {
     const opener = getOpenerMessage(def, sharedContext);
     setMessages([
@@ -41,7 +41,8 @@ export default function BlockChat({
         timestamp: Date.now(),
       },
     ]);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [block.id]);
 
   // Auto-scroll
   useEffect(() => {
@@ -72,19 +73,14 @@ export default function BlockChat({
     setLoading(true);
 
     try {
-      const systemPrompt = BLOCK_SYSTEM_PROMPTS[block.type] || "";
-      const contextNote = sharedContext.topic
-        ? `\n\nContext: The writer is working on "${sharedContext.topic}" (${sharedContext.genre}).`
-        : "";
-
       const data = await apiCall<{ message: string }>({
         action: "guide",
         mode: "dialogue",
+        blockType: block.type,
         genre: sharedContext.genre || "essay",
         topic: sharedContext.topic || text,
         document: sharedContext.document || "",
         messages: updated,
-        blockSystemPrompt: systemPrompt + contextNote,
       });
 
       setMessages((prev) => [

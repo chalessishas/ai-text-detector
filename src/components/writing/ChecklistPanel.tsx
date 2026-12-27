@@ -1,9 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import type { BlockInstance } from "@/lib/writing/blocks";
 import { getBlockDef } from "@/lib/writing/blocks";
-import { apiCall } from "@/lib/writing/api";
 import type { WriterProfile, Trait } from "@/lib/writing/types";
 
 interface ChecklistItem {

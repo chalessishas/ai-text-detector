@@ -19,6 +19,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import numpy as np
 
 LABEL_NAMES = ["human", "ai", "ai_polished", "human_polished"]
+LABEL_NAMES_BINARY = ["human", "ai"]
 
 # AI Vocabulary overuse detection (GPTZero-style)
 AI_VOCAB = {
@@ -47,7 +48,7 @@ def compute_ai_vocab(text):
 # ── DeBERTa classifier (optional) ──────────────────────────────────────────
 
 def _resolve_classifier_path():
-    """Resolve classifier model directory: CLASSIFIER_PATH env > v5 > v4 > symlink."""
+    """Resolve classifier model directory: CLASSIFIER_PATH env > v6 > v5 > v4 > symlink."""
     env_path = os.environ.get("CLASSIFIER_PATH")
     if env_path:
         return env_path
@@ -55,8 +56,8 @@ def _resolve_classifier_path():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     models_root = os.path.join(script_dir, "..", "models")
 
-    # Prefer v5 (adversarial-trained), fall back to v4, then generic symlink
-    for candidate in ("detector_v5", "detector_v4", "detector"):
+    # Prefer v6 (binary + DANN), then v5 (adversarial-trained), v4, generic symlink
+    for candidate in ("detector_v6", "detector_v5", "detector_v4", "detector"):
         path = os.path.join(models_root, candidate)
         if os.path.isdir(path):
             return path
@@ -65,7 +66,7 @@ def _resolve_classifier_path():
 
 
 def load_classifier():
-    """Load DeBERTa classifier. Priority: CLASSIFIER_PATH env > v5 > v4 > symlink."""
+    """Load DeBERTa classifier. Priority: CLASSIFIER_PATH env > v6 > v5 > v4 > symlink."""
     model_dir = _resolve_classifier_path()
 
     if not os.path.isdir(model_dir):
@@ -76,14 +77,27 @@ def load_classifier():
         from transformers import AutoTokenizer, AutoModelForSequenceClassification
         import torch
 
-        tokenizer = AutoTokenizer.from_pretrained(model_dir)
-        model = AutoModelForSequenceClassification.from_pretrained(model_dir)
+        try:
+            tokenizer = AutoTokenizer.from_pretrained(model_dir, use_fast=False)
+        except Exception:
+            tokenizer = AutoTokenizer.from_pretrained(model_dir)
+        import inspect
+        load_kwargs = {}
+        fp_params = set(inspect.signature(AutoModelForSequenceClassification.from_pretrained).parameters)
+        if "dtype" in fp_params:
+            load_kwargs["dtype"] = torch.float32
+        elif "torch_dtype" in fp_params:
+            load_kwargs["torch_dtype"] = torch.float32
+        if "use_kernels" in fp_params:
+            load_kwargs["use_kernels"] = False
+        model = AutoModelForSequenceClassification.from_pretrained(model_dir, **load_kwargs)
         model.float()  # DeBERTa fp16 explodes — must use fp32
         model.eval()
         if torch.cuda.is_available():
             model = model.cuda()
         version = os.path.basename(os.path.realpath(model_dir))
-        print(f"Classifier loaded from {model_dir} ({version})", file=sys.stderr)
+        num_labels = getattr(model.config, "num_labels", "?")
+        print(f"Classifier loaded from {model_dir} ({version}, num_labels={num_labels})", file=sys.stderr)
         return tokenizer, model
     except Exception as e:
         print(f"Failed to load classifier: {e}", file=sys.stderr)
@@ -91,16 +105,21 @@ def load_classifier():
 
 
 TEMPERATURE = float(os.environ.get("DEBERTA_TEMPERATURE", "2.0"))
+CLASSIFIER_MAX_LEN = int(os.environ.get("DEBERTA_MAX_LEN", "768"))
+CLASSIFIER_THRESHOLD = float(os.environ.get("DEBERTA_THRESHOLD", "0.5"))
 
 def classify_text(tokenizer, model, text):
     """Run DeBERTa inference with temperature scaling + logit gap confidence.
 
+    Supports both binary (2-class, v6) and legacy 4-class (v4/v5) checkpoints.
     Temperature scaling (Guo et al. 2017) softens overconfident outputs.
     Logit gap measures true model uncertainty (more reliable than softmax).
     """
     import torch
 
-    inputs = tokenizer(text, truncation=True, max_length=512, return_tensors="pt")
+    num_labels = getattr(model.config, "num_labels", 4)
+    max_len = CLASSIFIER_MAX_LEN if num_labels == 2 else min(CLASSIFIER_MAX_LEN, 512)
+    inputs = tokenizer(text, truncation=True, max_length=max_len, return_tensors="pt")
     if torch.cuda.is_available():
         inputs = {k: v.cuda() for k, v in inputs.items()}
 
@@ -112,12 +131,20 @@ def classify_text(tokenizer, model, text):
     probs = torch.softmax(scaled_logits, dim=-1).cpu().numpy()[0]
     raw_logits = logits.cpu().numpy()[0]
 
-    ai_score = float(probs[1] + probs[2]) * 100
-    human_score = float(probs[0] + probs[3]) * 100
+    if num_labels == 2:
+        human_score = float(probs[0]) * 100
+        ai_score = float(probs[1]) * 100
+        human_logit = float(raw_logits[0])
+        ai_logit = float(raw_logits[1])
+        class_probs = {name: round(float(probs[i]), 4) for i, name in enumerate(LABEL_NAMES_BINARY)}
+    else:
+        ai_score = float(probs[1] + probs[2]) * 100
+        human_score = float(probs[0] + probs[3]) * 100
+        ai_logit = float(raw_logits[1] + raw_logits[2])
+        human_logit = float(raw_logits[0] + raw_logits[3])
+        class_probs = {name: round(float(probs[i]), 4) for i, name in enumerate(LABEL_NAMES)}
 
     # Logit gap: raw measure of model certainty (immune to softmax saturation)
-    ai_logit = float(raw_logits[1] + raw_logits[2])
-    human_logit = float(raw_logits[0] + raw_logits[3])
     logit_gap = abs(ai_logit - human_logit)
 
     # Uncertain when logit gap is small (model genuinely doesn't know)
@@ -125,7 +152,7 @@ def classify_text(tokenizer, model, text):
     if is_uncertain:
         prediction = "uncertain"
     else:
-        prediction = "ai" if ai_score > 50 else "human"
+        prediction = "ai" if ai_score >= (CLASSIFIER_THRESHOLD * 100.0) else "human"
 
     return {
         "prediction": prediction,
@@ -134,7 +161,7 @@ def classify_text(tokenizer, model, text):
         "confidence": round(max(ai_score, human_score), 1),
         "logit_gap": round(logit_gap, 2),
         "is_uncertain": is_uncertain,
-        "_4class": {name: round(float(probs[i]), 4) for i, name in enumerate(LABEL_NAMES)},
+        "_4class": class_probs,
     }
 
 
@@ -167,19 +194,31 @@ def _resolve_ollama_blob(model_name):
 
 
 def load_model():
-    """Try MLX qwen3.5:4b first (3x better signal), fall back to llama-cpp."""
+    """Try MLX qwen3.5:4b first (3x better signal), fall back to llama-cpp.
+
+    Set PERPLEXITY_BACKEND=llama to skip MLX and use llama-cpp directly, or
+    PERPLEXITY_BACKEND=none to disable the token perplexity model.
+    """
+    backend_pref = os.environ.get("PERPLEXITY_BACKEND", "auto").strip().lower()
+    if backend_pref == "none":
+        print("Perplexity backend disabled via PERPLEXITY_BACKEND=none.", file=sys.stderr)
+        return None
+
     # Try MLX (Apple Silicon, needs mlx_lm)
-    try:
-        import mlx_lm
-        import mlx.core as mx
-        print(f"Loading MLX model {MLX_MODEL_ID}...", file=sys.stderr)
-        model, tokenizer = mlx_lm.load(MLX_MODEL_ID)
-        test_tokens = tokenizer.encode("test")
-        _ = model(mx.array([test_tokens]))
-        print(f"Perplexity model: MLX {MLX_MODEL_ID}", file=sys.stderr)
-        return ("mlx", model, tokenizer)
-    except Exception as e:
-        print(f"MLX not available ({e}), trying llama-cpp...", file=sys.stderr)
+    if backend_pref in ("auto", "mlx"):
+        try:
+            import mlx_lm
+            import mlx.core as mx
+            print(f"Loading MLX model {MLX_MODEL_ID}...", file=sys.stderr)
+            model, tokenizer = mlx_lm.load(MLX_MODEL_ID)
+            test_tokens = tokenizer.encode("test")
+            _ = model(mx.array([test_tokens]))
+            print(f"Perplexity model: MLX {MLX_MODEL_ID}", file=sys.stderr)
+            return ("mlx", model, tokenizer)
+        except Exception as e:
+            print(f"MLX not available ({e}), trying llama-cpp...", file=sys.stderr)
+            if backend_pref == "mlx":
+                return None
 
     # Fallback: llama-cpp via dynamic Ollama model resolution
     from llama_cpp import Llama
@@ -461,8 +500,16 @@ def compute_diveye_features(logprobs):
     s_mean = float(np.mean(surprisal))
     s_std = float(np.std(surprisal))
     s_var = float(np.var(surprisal))
-    s_skew = float(skew(surprisal))
-    s_kurt = float(kurtosis(surprisal))
+    if s_std < 1e-9:
+        s_skew = 0.0
+        s_kurt = 0.0
+    else:
+        s_skew = float(skew(surprisal))
+        s_kurt = float(kurtosis(surprisal))
+        if math.isnan(s_skew):
+            s_skew = 0.0
+        if math.isnan(s_kurt):
+            s_kurt = 0.0
 
     # First-order differences (volatility)
     diff1 = np.diff(surprisal)
@@ -474,7 +521,7 @@ def compute_diveye_features(logprobs):
     d2_var = float(np.var(diff2)) if len(diff2) > 0 else 0.0
 
     # Entropy of second-order distribution
-    if len(diff2) > 5:
+    if len(diff2) > 5 and float(np.std(diff2)) > 1e-9:
         hist, _ = np.histogram(diff2, bins=20, density=True)
         hist = hist[hist > 0]
         d2_entropy = float(-np.sum(hist * np.log(hist + 1e-10)))
@@ -482,7 +529,7 @@ def compute_diveye_features(logprobs):
         d2_entropy = 0.0
 
     # Autocorrelation of second-order
-    if len(diff2) > 2:
+    if len(diff2) > 2 and float(np.std(diff2[:-1])) > 1e-9 and float(np.std(diff2[1:])) > 1e-9:
         d2_autocorr = float(np.corrcoef(diff2[:-1], diff2[1:])[0, 1])
         if np.isnan(d2_autocorr):
             d2_autocorr = 0.0
@@ -592,6 +639,36 @@ def _extract_linguistic_features(text):
     }
 
 
+_LR_CACHE = None  # cached (version, model) tuple loaded once from disk
+
+
+def _get_lr_model():
+    """Load and cache the best available LR model (v3 > v2 > v1)."""
+    global _LR_CACHE
+    if _LR_CACHE is not None:
+        return _LR_CACHE
+
+    import pickle
+
+    models_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models")
+    candidates = [
+        ("v3", os.path.join(models_dir, "perplexity_lr_v3.pkl")),
+        ("v2", os.path.join(models_dir, "perplexity_lr_v2.pkl")),
+        ("v1", os.path.join(models_dir, "perplexity_lr.pkl")),
+    ]
+    for ver, path in candidates:
+        if os.path.exists(path):
+            try:
+                with open(path, "rb") as f:
+                    lr_data = pickle.load(f)
+                _LR_CACHE = (ver, lr_data["model"])
+                return _LR_CACHE
+            except Exception as e:
+                print(f"LR {ver} load error: {e}", file=sys.stderr)
+    _LR_CACHE = (None, None)
+    return _LR_CACHE
+
+
 def compute_perplexity_score(tokens, text=""):
     """Compute aggregate stats from token data, run LR classifier for AI probability."""
     if not tokens:
@@ -627,13 +704,6 @@ def compute_perplexity_score(tokens, text=""):
         "specdetect_energy": spec_energy,
     }
 
-    # LR classifier: prefer v3 (24 features) > v2 (16) > v1 (5)
-    # pickle is used here for sklearn model files we generated ourselves
-    models_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models")
-    lr_v3_path = os.path.join(models_dir, "perplexity_lr_v3.pkl")
-    lr_v2_path = os.path.join(models_dir, "perplexity_lr_v2.pkl")
-    lr_v1_path = os.path.join(models_dir, "perplexity_lr.pkl")
-
     # Base 16 features (shared by v2 and v3)
     base_16 = [
         log_ppl, top10, mean_ent, top1, ent_std,
@@ -646,53 +716,28 @@ def compute_perplexity_score(tokens, text=""):
         spec_energy,
     ]
 
-    if os.path.exists(lr_v3_path):
+    lr_ver, lr_pipeline = _get_lr_model()
+    if lr_pipeline is not None:
         try:
-            import pickle
-            with open(lr_v3_path, "rb") as f:
-                lr_data = pickle.load(f)
-            lr_pipeline = lr_data["model"]
-            # v3: 16 base + 8 linguistic features
-            ling = _extract_linguistic_features(text)
-            features_v3 = np.array([base_16 + [
-                ling["contraction_rate"], ling["fp_density"],
-                ling["sent_len_cv"], ling["question_rate"],
-                ling["past_ratio"], ling["adverb_density"],
-                ling["conj_start_rate"], ling["punct_diversity"],
-            ]])
-            prob = lr_pipeline.predict_proba(features_v3)[0]
+            if lr_ver == "v3":
+                ling = _extract_linguistic_features(text)
+                features = np.array([base_16 + [
+                    ling["contraction_rate"], ling["fp_density"],
+                    ling["sent_len_cv"], ling["question_rate"],
+                    ling["past_ratio"], ling["adverb_density"],
+                    ling["conj_start_rate"], ling["punct_diversity"],
+                ]])
+                result["lr_linguistic"] = ling
+            elif lr_ver == "v2":
+                features = np.array([base_16])
+            else:
+                features = np.array([[log_ppl, top10, mean_ent, top1, ent_std]])
+            prob = lr_pipeline.predict_proba(features)[0]
             result["lr_ai_probability"] = round(float(prob[1]) * 100, 1)
             result["lr_prediction"] = "ai" if prob[1] > 0.5 else "human"
-            result["lr_version"] = "v3"
-            result["lr_linguistic"] = ling
+            result["lr_version"] = lr_ver
         except Exception as e:
-            print(f"LR v3 error: {e}", file=sys.stderr)
-    elif os.path.exists(lr_v2_path):
-        try:
-            import pickle
-            with open(lr_v2_path, "rb") as f:
-                lr_data = pickle.load(f)
-            lr_pipeline = lr_data["model"]
-            features_v2 = np.array([base_16])
-            prob = lr_pipeline.predict_proba(features_v2)[0]
-            result["lr_ai_probability"] = round(float(prob[1]) * 100, 1)
-            result["lr_prediction"] = "ai" if prob[1] > 0.5 else "human"
-            result["lr_version"] = "v2"
-        except Exception:
-            pass
-    elif os.path.exists(lr_v1_path):
-        try:
-            import pickle
-            with open(lr_v1_path, "rb") as f:
-                lr_data = pickle.load(f)
-            lr_model = lr_data["model"]
-            features = np.array([[log_ppl, top10, mean_ent, top1, ent_std]])
-            prob = lr_model.predict_proba(features)[0]
-            result["lr_ai_probability"] = round(float(prob[1]) * 100, 1)
-            result["lr_prediction"] = "ai" if prob[1] > 0.5 else "human"
-            result["lr_version"] = "v1"
-        except Exception:
-            pass
+            print(f"LR {lr_ver} error: {e}", file=sys.stderr)
 
     return result
 
@@ -703,9 +748,6 @@ def preprocess_for_detection(text):
     Handles: emoji injection, dialogue formatting, code blocks, short sentence splitting.
     Returns cleaned text suitable for PPL/LR/DeBERTa analysis.
     """
-    import re
-    import unicodedata
-
     # 0. Unicode homoglyph normalization — map lookalike chars to ASCII
     # Greek/Cyrillic letters that look identical to Latin ones
     CONFUSABLES = {
@@ -801,9 +843,201 @@ def preprocess_for_detection(text):
     return cleaned
 
 
+_STAT_FUNCTION_WORDS = frozenset({
+    'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+    'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'shall',
+    'should', 'may', 'might', 'can', 'could', 'must', 'of', 'in', 'to',
+    'for', 'with', 'on', 'at', 'by', 'from', 'as', 'into', 'through',
+    'during', 'before', 'after', 'above', 'below', 'between', 'under',
+    'that', 'which', 'who', 'whom', 'this', 'these', 'those', 'it',
+    'its', 'and', 'but', 'or', 'nor', 'not', 'so', 'yet', 'both',
+    'either', 'neither', 'if', 'then', 'else', 'when', 'while', 'although',
+})
+
+_STAT_TRANSITION_WORDS = frozenset({
+    'furthermore', 'moreover', 'additionally', 'consequently',
+    'nevertheless', 'however', 'therefore', 'thus', 'hence',
+    'accordingly', 'subsequently', 'in conclusion', 'in summary',
+    'it is important to note', 'it is worth noting',
+    'significantly', 'notably', 'fundamentally', 'specifically',
+    'particularly', 'essentially', 'ultimately', 'increasingly',
+})
+
+
+def compute_stat_score(analysis_text):
+    """Compute typo-resistant stylometric AI score (range 10-90, neutral 50).
+
+    Pure function extracted from Handler for unit testing and calibration.
+    Returns (stat_score, sentences_list, feature_dict).
+    """
+    sentences_list = [
+        s.strip()
+        for s in analysis_text.replace('!', '.').replace('?', '.').split('.')
+        if s.strip()
+    ]
+    if len(sentences_list) < 3:
+        return 50, sentences_list, {}
+
+    words_all = analysis_text.lower().split()
+    word_count_stat = len(words_all)
+    if word_count_stat == 0:
+        return 50, sentences_list, {}
+
+    # Feature Group 1: Sentence-level burstiness
+    sent_lens = [len(s.split()) for s in sentences_list]
+    mean_len = sum(sent_lens) / len(sent_lens)
+    len_var = sum((l - mean_len) ** 2 for l in sent_lens) / len(sent_lens)
+    len_cv = (len_var ** 0.5) / max(mean_len, 1)
+
+    # Feature Group 2: Vocabulary richness (typo-resistant)
+    word_freq = Counter(words_all)
+    unique_words = len(word_freq)
+    hapax = sum(1 for _, c in word_freq.items() if c == 1)
+    hapax_ratio = hapax / max(unique_words, 1)
+    freq_spectrum = Counter(word_freq.values())
+    m1 = sum(word_freq.values())
+    m2 = sum(i * i * freq_spectrum[i] for i in freq_spectrum)
+    yules_k = 10000 * (m2 - m1) / max(m1 * m1, 1) if m1 > 0 else 0
+
+    # Feature Group 3: Function word ratio
+    fw_count = sum(1 for w in words_all if w in _STAT_FUNCTION_WORDS)
+    fw_ratio = fw_count / max(word_count_stat, 1)
+
+    # Feature Group 4: Transition/discourse markers
+    words_lower = analysis_text.lower()
+    tw_count = sum(1 for tw in _STAT_TRANSITION_WORDS if tw in words_lower)
+    tw_density = tw_count / max(len(sentences_list), 1)
+
+    # Feature Group 5: Punctuation diversity & contractions
+    punct_types = {ch for ch in analysis_text if ch in '—–-…();:!?"\''}
+    punct_div = len(punct_types)
+    contractions = ("n't", "'m", "'re", "'ve", "'ll", "'d", "'s")
+    contraction_count = sum(words_lower.count(c) for c in contractions)
+    contraction_rate = contraction_count / max(len(sentences_list), 1)
+
+    # Feature Group 6: Sentence starter diversity
+    starters = [s.split()[0].lower() if s.split() else '' for s in sentences_list]
+    starter_diversity = len(set(starters)) / max(len(starters), 1)
+
+    # Feature Group 7: Short word ratio
+    short_words = sum(1 for w in words_all if len(w) <= 3) / max(word_count_stat, 1)
+
+    ai_signals = 0
+    human_signals = 0
+
+    if len_cv < 0.25:
+        ai_signals += 2
+    elif len_cv < 0.35:
+        ai_signals += 1
+    elif len_cv > 0.45:
+        human_signals += 2
+    elif len_cv > 0.38:
+        human_signals += 1
+
+    if tw_density > 0.35:
+        ai_signals += 2
+    elif tw_density > 0.20:
+        ai_signals += 1
+    elif tw_density < 0.10:
+        human_signals += 1
+
+    if punct_div >= 5:
+        human_signals += 2
+    elif punct_div >= 3:
+        human_signals += 1
+
+    if hapax_ratio < 0.55:
+        ai_signals += 1
+    elif hapax_ratio > 0.70:
+        human_signals += 1
+    if yules_k < 80:
+        ai_signals += 1
+    elif yules_k > 140:
+        human_signals += 1
+
+    if 0.42 <= fw_ratio <= 0.48:
+        ai_signals += 1
+    elif fw_ratio < 0.38 or fw_ratio > 0.52:
+        human_signals += 1
+
+    if contraction_rate > 0.3:
+        human_signals += 2
+    elif contraction_rate > 0.1:
+        human_signals += 1
+    elif contraction_rate == 0 and word_count_stat > 50:
+        ai_signals += 1
+
+    if starter_diversity < 0.5:
+        ai_signals += 1
+    elif starter_diversity > 0.8:
+        human_signals += 1
+
+    if short_words > 0.45:
+        human_signals += 1
+    elif short_words < 0.30:
+        ai_signals += 1
+
+    total = ai_signals + human_signals
+    if total == 0:
+        stat_score = 50
+    else:
+        stat_score = int(10 + (ai_signals / total) * 80)
+
+    features = {
+        "len_cv": round(len_cv, 3),
+        "hapax_ratio": round(hapax_ratio, 3),
+        "yules_k": round(yules_k, 1),
+        "fw_ratio": round(fw_ratio, 3),
+        "tw_density": round(tw_density, 3),
+        "punct_div": punct_div,
+        "contraction_rate": round(contraction_rate, 3),
+        "starter_diversity": round(starter_diversity, 3),
+        "short_words": round(short_words, 3),
+    }
+    return stat_score, sentences_list, features
+
+
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            clf_mod = getattr(self.server, "classifier_model", None)
+            payload = {
+                "status": "ok",
+                "has_ppl": getattr(self.server, "model_tuple", None) is not None,
+                "has_classifier": clf_mod is not None,
+                "classifier_num_labels": getattr(clf_mod.config, "num_labels", None) if clf_mod else None,
+                "has_xgb": getattr(self.server, "xgb_fusion", None) is not None,
+                "has_binoculars": getattr(self.server, "binoculars", None) is not None,
+            }
+            resp = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+        resp = json.dumps({"error": "Use POST /analyze or GET /health"}).encode()
+        self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": "Invalid Content-Length"}).encode())
+            return
+        if length < 0:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": "Invalid Content-Length"}).encode())
+            return
         if length > 10_000_000:  # 10MB body limit
             self.send_response(413)
             self.send_header("Content-Type", "application/json")
@@ -819,7 +1053,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps({"error": "Invalid JSON body"}).encode())
             return
-        text = body.get("text", "").strip()
+        text = body.get("text", "").strip() if isinstance(body, dict) and isinstance(body.get("text", ""), str) else ""
 
         if not text:
             result = {"error": "No text provided"}
@@ -910,6 +1144,7 @@ class Handler(BaseHTTPRequestHandler):
                 is_uncertain = clf_data.get("is_uncertain", False)
 
                 if not has_ppl:
+                    stat_score, sentences_list, _stat_features = compute_stat_score(analysis_text)
                     fused = deb_ai
                     if is_uncertain:
                         fused = 50  # genuinely uncertain → report 50%
@@ -945,132 +1180,8 @@ class Handler(BaseHTTPRequestHandler):
                         ppl_score = max(ppl_score, 80)
 
                     # Statistical text features (typo-resistant, no model needed)
-                    # Extended stylometric analysis inspired by StyloAI (31 features)
-                    sentences_list = [s.strip() for s in analysis_text.replace('!', '.').replace('?', '.').split('.') if s.strip()]
-                    stat_score = 50  # default neutral
-                    if len(sentences_list) >= 3:
-                        words_all = analysis_text.lower().split()
-                        word_count_stat = len(words_all)
-
-                        # === Feature Group 1: Sentence-level ===
-                        sent_lens = [len(s.split()) for s in sentences_list]
-                        mean_len = sum(sent_lens) / len(sent_lens)
-                        len_var = sum((l - mean_len) ** 2 for l in sent_lens) / len(sent_lens)
-                        len_cv = (len_var ** 0.5) / max(mean_len, 1)
-
-                        # === Feature Group 2: Vocabulary richness (typo-resistant) ===
-                        # These measure lexical diversity — typos create NEW unique words,
-                        # so they actually INCREASE these metrics (making text look MORE human)
-                        from collections import Counter
-                        word_freq = Counter(words_all)
-                        unique_words = len(word_freq)
-                        ttr = unique_words / max(word_count_stat, 1)  # type-token ratio
-                        hapax = sum(1 for w, c in word_freq.items() if c == 1)  # words appearing once
-                        hapax_ratio = hapax / max(unique_words, 1)
-                        # Yule's K — vocabulary richness measure, robust to text length
-                        freq_spectrum = Counter(word_freq.values())
-                        m1 = sum(word_freq.values())
-                        m2 = sum(i * i * freq_spectrum[i] for i in freq_spectrum)
-                        yules_k = 10000 * (m2 - m1) / max(m1 * m1, 1) if m1 > 0 else 0
-
-                        # === Feature Group 3: Function word analysis (very hard to fake) ===
-                        # Function words are structure words — their distribution is deeply ingrained
-                        # in writing style and very hard to consciously manipulate
-                        function_words = {
-                            'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
-                            'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'shall',
-                            'should', 'may', 'might', 'can', 'could', 'must', 'of', 'in', 'to',
-                            'for', 'with', 'on', 'at', 'by', 'from', 'as', 'into', 'through',
-                            'during', 'before', 'after', 'above', 'below', 'between', 'under',
-                            'that', 'which', 'who', 'whom', 'this', 'these', 'those', 'it',
-                            'its', 'and', 'but', 'or', 'nor', 'not', 'so', 'yet', 'both',
-                            'either', 'neither', 'if', 'then', 'else', 'when', 'while', 'although',
-                        }
-                        fw_count = sum(1 for w in words_all if w in function_words)
-                        fw_ratio = fw_count / max(word_count_stat, 1)
-
-                        # === Feature Group 4: Transition/discourse markers (AI signature) ===
-                        transition_words = {'furthermore', 'moreover', 'additionally', 'consequently',
-                                          'nevertheless', 'however', 'therefore', 'thus', 'hence',
-                                          'accordingly', 'subsequently', 'in conclusion', 'in summary',
-                                          'it is important to note', 'it is worth noting',
-                                          'significantly', 'notably', 'fundamentally', 'specifically',
-                                          'particularly', 'essentially', 'ultimately', 'increasingly'}
-                        words_lower = analysis_text.lower()
-                        tw_count = sum(1 for tw in transition_words if tw in words_lower)
-                        tw_density = tw_count / max(len(sentences_list), 1)
-
-                        # === Feature Group 5: Punctuation & formatting ===
-                        punct_types = set()
-                        for ch in analysis_text:
-                            if ch in '—–-…();:!?"\'':
-                                punct_types.add(ch)
-                        punct_div = len(punct_types)
-                        # Contraction usage (AI rarely uses contractions)
-                        contractions = ["n't", "'m", "'re", "'ve", "'ll", "'d", "'s"]
-                        contraction_count = sum(analysis_text.lower().count(c) for c in contractions)
-                        contraction_rate = contraction_count / max(len(sentences_list), 1)
-
-                        # === Feature Group 6: Sentence starters diversity ===
-                        # AI tends to start sentences with similar patterns
-                        starters = [s.split()[0].lower() if s.split() else '' for s in sentences_list]
-                        unique_starters = len(set(starters))
-                        starter_diversity = unique_starters / max(len(starters), 1)
-
-                        # === Feature Group 7: Average word length distribution ===
-                        avg_word_len = sum(len(w) for w in words_all) / max(word_count_stat, 1)
-                        # AI tends toward medium-length words; humans use more short + long extremes
-                        short_words = sum(1 for w in words_all if len(w) <= 3) / max(word_count_stat, 1)
-                        long_words = sum(1 for w in words_all if len(w) >= 8) / max(word_count_stat, 1)
-
-                        # === Scoring: weighted signal accumulation ===
-                        ai_signals = 0
-                        human_signals = 0
-
-                        # Sentence length uniformity
-                        if len_cv < 0.25: ai_signals += 2
-                        elif len_cv < 0.35: ai_signals += 1
-                        elif len_cv > 0.45: human_signals += 2
-                        elif len_cv > 0.38: human_signals += 1
-
-                        # Transition word density (AI uses many)
-                        if tw_density > 0.35: ai_signals += 2
-                        elif tw_density > 0.20: ai_signals += 1
-                        elif tw_density < 0.10: human_signals += 1
-
-                        # Punctuation diversity (high = human)
-                        if punct_div >= 5: human_signals += 2
-                        elif punct_div >= 3: human_signals += 1
-
-                        # Vocabulary richness — AI has lower hapax ratio & Yule's K
-                        if hapax_ratio < 0.55: ai_signals += 1  # AI reuses words more
-                        elif hapax_ratio > 0.70: human_signals += 1
-                        if yules_k < 80: ai_signals += 1  # AI: low vocabulary richness
-                        elif yules_k > 140: human_signals += 1
-
-                        # Function word ratio — AI tends toward 0.42-0.48, human more variable
-                        if 0.42 <= fw_ratio <= 0.48: ai_signals += 1
-                        elif fw_ratio < 0.38 or fw_ratio > 0.52: human_signals += 1
-
-                        # Contractions — AI almost never uses them
-                        if contraction_rate > 0.3: human_signals += 2  # strong human signal
-                        elif contraction_rate > 0.1: human_signals += 1
-                        elif contraction_rate == 0 and word_count_stat > 50: ai_signals += 1
-
-                        # Sentence starter diversity
-                        if starter_diversity < 0.5: ai_signals += 1  # AI repetitive starts
-                        elif starter_diversity > 0.8: human_signals += 1
-
-                        # Short word ratio — humans use more informal short words
-                        if short_words > 0.45: human_signals += 1
-                        elif short_words < 0.30: ai_signals += 1
-
-                        total = ai_signals + human_signals
-                        if total == 0:
-                            stat_score = 50
-                        else:
-                            ratio = ai_signals / total
-                            stat_score = int(10 + ratio * 80)  # range: 10-90
+                    stat_score, sentences_list, _stat_features = compute_stat_score(analysis_text)
+                    transition_words = _STAT_TRANSITION_WORDS
 
                     ppl_ai_signal = ppl_score >= 80
                     ppl_human_signal = ppl_score <= 20
@@ -1120,6 +1231,7 @@ class Handler(BaseHTTPRequestHandler):
                     "word_count": word_count,
                     "threshold": threshold,
                     "signal_source": signal_source,
+                    "stat_score": stat_score,
                     "ppl_ai_signal": ppl_ai_signal,
                     "ppl_human_signal": ppl_human_signal,
                 }

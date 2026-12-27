@@ -1,10 +1,67 @@
 # AI Text X-Ray — 项目状态
 
-> 最后更新: 2026-04-06 07:00
+> 最后更新: 2026-12-27 12:19 EST
 
 ---
 
-## 🔴 当前计划（三角色讨论后确定）
+## ✅ 2026-12-27 12:19 EST — 全仓深度审计、工程加固与 DeBERTa v6 真实重训/评测收尾（状态：`partial`）
+
+### 一、4 层审计核心发现与已闭环修复
+
+1. **数据层（第 1 层）**
+   - 修复 [scripts/build_dataset_v6.py](scripts/build_dataset_v6.py)：合并全部 9 组重复 HF 数据源（CNN×3→1、OpenWebText×3→1、IMDB×2→1、Yelp×2→1、AG News×2→1、SQuAD×2→1、Gutenberg×2→1、PG19×2→1、TripAdvisor×2→1），修复 H2 `persuade_student_essays` 改读 `nlpatunt/D_persuade_2` `full_text`，补充 `sentence-transformers/eli5`，统一文本哈希去重。
+   - 新增 [scripts/prepare_v6_cleaned.py](scripts/prepare_v6_cleaned.py)：清洗 685,272 条原始 `dataset_v6.jsonl`（清除 18,107 条污染/坏源含 M4 `synthetic_clinical_notes`、坏 63 条 `persuade_student_essays` 及过短 `news_category_huffpost`；截断 75,651 条重复源族超额样本；去除 263 条精确/前缀重复或 holdout 重叠）；**零收费 API** 从公开 HF 数据集补充 `16,275` PERSUADE 2.0 学生作文 + `1,462` PERSUADE ELL + `12,196` ELI5/JFLEG ESL + `8,575` COLING 2025 MGT 多模型 AI，产出零泄漏验证切分（`train 50,000` / `val 4,996` / `holdout 1,475`，`zero_leakage_verified=true`）。
+2. **训练与模型设计层（第 2 层）**
+   - 重写 [scripts/train_runpod_v6.py](scripts/train_runpod_v6.py) 完全对齐计划配置：`microsoft/deberta-v3-large`（binary），加权 `CrossEntropyLoss [1.5, 1.0]`（fp32 计算），`MAX_LEN=768`，`EPOCHS=5` + `patience=3`，`BATCH_SIZE=12 × GRAD_ACCUM=6 = 72`，8 大域 DANN（`DANN_LAMBDA_MAX=0.5`，AI-only `adversarial`/`mixed` 设 `domain_label=-1` 防域泄漏），与 HF `AutoModelForSequenceClassification` 严格对齐 `ContextPooler` 并通过逐位一致导出校验（`max_abs_diff = 0.000000e+00`）。
+   - **修复 3 个 `transformers 5.x` 致命兼容缺陷**：(a) `from_pretrained` 默认 `dtype="auto"` 会将 `deberta-v3-large` 静默加载为 `float16`，导致 bf16 训练约 20 步内坍缩为常量（`AUROC=0.50`）→ 强制 `dtype=torch.float32` + `.float()` 保持 fp32 主权重并新增 `AUROC < 0.65` 坍缩拦截；(b) 自定义 `forward(**kwargs)` 使 `Trainer` 跳过 `grad_accum` 除法导致梯度放大 6× → 在 `DANNTrainer.__init__` 显式设 `model_accepts_loss_kwargs=False`；(c) 关闭 `use_kernels=False` 避免 `kernels-community` 触发 HF 429 限流，并兼容 `StableDropout` 移除与 `tokenizer_config.json` 跨 4.x/5.x 字段。
+   - 加固 [scripts/train_xgboost_fusion.py](scripts/train_xgboost_fusion.py)（修复 C2/H4）：禁止默认回退到 DeBERTa 训练集 `dataset_v4.jsonl`（除非显式 `--allow-in-domain-fallback`），支持 `--data/--holdout/--max-samples 2000`、5 折分层交叉验证及直接读取 `fused["stat_score"]`。
+3. **验证与工程安全层（第 3–4 层）**
+   - 新增独立评测器 [scripts/eval_holdout_v6.py](scripts/eval_holdout_v6.py)（同时兼容 v6 2-class 与 v4/v5 4-class，覆盖 1,475 holdout 切片、9 模型 AI TPR、红队 15/16 条及 `test_fpr.py` 49 条）与 16 项离线单测 [tests/test_unit.py](tests/test_unit.py)。
+   - 后端加固：[scripts/perplexity.py](scripts/perplexity.py) 支持 v6 binary（`MAX_LEN=768`、`DEBERTA_THRESHOLD`、权重优先级 `detector_v6 > v5 > v4 > detector`、`dtype=fp32` + `use_kernels=False`）、缓存 LR pickle、抽离可测 `compute_stat_score()`、修复 `compute_diveye_features()` 零方差 NaN、新增 `GET /health` 与 `PERPLEXITY_BACKEND=auto|mlx|llama|none` 及 `400/413` 校验；[scripts/humanizer.py](scripts/humanizer.py) 新增 `GET /health`、10MB 上限与 `topK` 边界钳制；[scripts/gateway.py](scripts/gateway.py) 升级 `ThreadingHTTPServer`、CORS preflight 与透传上游 4xx；[Dockerfile.backend](Dockerfile.backend) 补齐 `EXPOSE 8080` 与缺失 Python 依赖；[entrypoint.sh](entrypoint.sh) 加固 `set -euo pipefail`、`curl -fsSL`、`exec` 与 `detector_v6` 优先启动。
+   - 前端与 API 修复：[Editor.tsx](src/components/writing/Editor.tsx) 用 ProseMirror plugin state 修复 annotations 过期闭包 bug 与选择器注入；[AutoExecutor.tsx](src/components/writing/AutoExecutor.tsx) 修复首块挂载未启动死锁；[BlockChat.tsx](src/components/writing/BlockChat.tsx) + [writing-assist/route.ts](src/app/api/writing-assist/route.ts) 通过服务端白名单 `blockType` 恢复全部 14 个分块苏格拉底提示词并加 `400`/长度校验；[humanize/route.ts](src/app/api/humanize/route.ts) 修复 DeepSeek `max_tokens` 超 8192 溢出及非法 JSON 校验；[analyze/route.ts](src/app/api/analyze/route.ts) 补非法 JSON 400；[page.tsx](src/app/page.tsx) 同步策略数为 7；清零全部 ESLint 警告；补全 [README.md](README.md) 与 [CLAUDE.md](CLAUDE.md)。
+
+### 二、DeBERTa v6 真实 GPU 训练与基线对比（Win1 RTX 5080）
+
+- **训练配置**：`microsoft/deberta-v3-large` (435.86M 参数)，`14,400` 均衡训练样本（7,200 真人均匀覆盖 8 大域 + 7,200 多模型/DeepSeek/对抗 AI），`4,996` 全量验证样本，5 epochs（1,000 steps，`patience=3`），`bs=12 × ga=6 = 72`，`MAX_LEN=768`，`weight=[1.5, 1.0]`，`DANN lambda_max=0.5`，fp32 主权重 + bf16 autocast，耗时 `121.2 min`，峰值显存 `10.38 GB`。
+- **最优验证检查点（Epoch 2, step 400，自动回载）**：`val accuracy=98.80%`、`human_fpr=0.40%`、`ai_tpr=98.00%`、`f1=0.9879`、`auroc=0.9976`、`eval_loss=0.0424`，导出逐位一致 `max_abs_diff = 0.000000e+00`。
+- **零泄漏 Holdout（1,475 条）+ 红队 + FPR 套件对比（纯 DeBERTa 单路，`T=2.0, thr=0.50`）**：
+
+| 指标 | 基线 DeBERTa v4 (4-class base) | 重训 DeBERTa v6 (binary large+DANN) | 变化 | 上线门槛 |
+|---|---:|---:|---|---|
+| **Holdout 总体 AUROC** | `0.6910` | **`0.9585`** | **+0.2675** | — |
+| **Holdout 总体 F1 / Macro-F1** | `0.0000` / `0.3516` | **`0.9068` / `0.9151`** | **+0.9068** | — |
+| **Holdout 多模型 AI TPR (9 模型, n=675)** | `0.00% (0/675)` | **`89.33% (603/675)`** | **+89.33 pp** | **> 85% ✅ 通过** |
+| — GPT-4o / GPT-4 / Gemma2-9B (各 75) | `0.00%` | **`100.0%` / `98.67%` / `97.33%`** | +97–100 pp | — |
+| — GPT-3.5 / Cohere / Llama3-70B (各 75) | `0.00%` | **`90.67%` / `88.00%` / `85.33%`** | +85–91 pp | — |
+| — Llama3-8B / Gemma-7B / Mixtral-8x7B (各 75) | `0.00%` | **`82.67%` / `81.33%` / `80.00%`** | +80–83 pp | — |
+| **学生作文 FPR (PERSUADE 2.0, n=250)** | `0.00%` (全判 human) | **`0.00% (0/250)`** | 零误报 | **< 3% ✅ 通过** |
+| **ESL 真人 FPR (n=200)** | `0.00%` (全判 human) | **`0.00% (0/200)`** | 零误报 | — |
+| **Holdout 总体 Human FPR (n=800)** | `0.00%` (全判 human) | **`6.50% (52/800)`** | 52 例均在 COLING dev `general_human` (52/350) | **< 5% ⚠️ 差 1.50 pp** |
+| **红队 15 条 Human FP (纯 DeBERTa)** | `0/15` (全判 human) | **`7/15`**（剔除 2 条 `logit_gap<2.0` uncertain 后 `5/15`） | 单路仍偏严 | **≤ 1 ⚠️ 未达标** |
+| **`test_fpr.py` 49 条 Human FP (纯 DeBERTa)** | `0/49` (全判 human) | **`14/49 (28.57%)`** | — | — |
+| **红队 AI 风格 / 绕过 TPR (n=6 / n=7)** | `0.00%` / `0.00%` | **`100.0% (6/6)` / `100.0% (7/7)`** | **+100 pp** | — |
+
+- **大权重与评测归档（Google Drive 已校验）**：
+  - 路径：`gdrive:Agent-Hub-Assets/03-Project-Large-Assets/ai-text-detector-retrained/`（共 `1.638 GiB`，10 个文件：`detector_v6/{model.safetensors,config.json,tokenizer.json,tokenizer_config.json,spm.model,classifier_head.pt,training_metrics.json}` + `eval/{baseline_eval.json,v6_eval.json,data_manifest.json}`）
+  - 完整性：`rclone check --one-way` MD5 **10/10 matching, 0 differences**。
+
+### 三、实测验证命令与结果
+
+- `npx tsc --noEmit`：exit 0（0 errors）
+- `npm run lint`：exit 0（0 errors, 0 warnings）
+- `npm run build`：exit 0（17/17 routes compiled）
+- `python3 -m pytest tests/test_unit.py -v`：exit 0（**16/16 PASSED**）
+- `python3 -m py_compile scripts/*.py tests/*.py` & `bash -n entrypoint.sh`：exit 0
+- 全栈联调 + Playwright 无头 Chromium E2E（真实 `perplexity.py` + `llama3.2:1b` + `gateway.py` + Next.js 生产服务）：**28/28 PASS**（0 console/page errors）
+
+### 四、诚实记录剩余未闭环项（标记 `partial` 原因）
+
+1. **上线门槛 2/4 达标、2/4 待进一步压降假阳**：`AI TPR=89.33% (>85%)` 与 `学生作文 FPR=0.00% (<3%)` 已通过；但纯 DeBERTa 单路 `Holdout Human FPR=6.50%`（需 `<5%`，误报集中在 COLING dev `general_human` 正式文体）与 `红队 15 条 FP=7/15`（需 `≤1`）尚未过线。下一步需：(a) 下载 `detector_v6/` 到本地并用 v6+PPL 信号在 OOD 集上重训 `models/xgboost_fusion.pkl` 做四路融合（弥补单路过严）；(b) 可选在 50K+ 全量清洗集上增训并补齐 Claude/Gemini API holdout（当前未调收费 API，用 COLING 9 个公开模型替代）。
+2. **外部人工/凭据项**：未执行 `git push` 或 Fly.io 公网部署；`/api/writing-assist` 与对抗改写需用户自行配置 `DEEPSEEK_API_KEY`；历史 `.env.local` 与 git remote token 仍需用户按原提醒自行轮换。
+
+---
+
+## 🔴 当前计划（三角色讨论后确定，历史存档 2026-04-06）
 
 ### 训练前必须完成
 1. **补 10K 学生 essay**（PERSUADE 2.0）+ **10K ESL**（Yahoo Answers/ELI5 非母语）

@@ -84,28 +84,51 @@ function buildDecorations(
   return DecorationSet.create(doc, decorations);
 }
 
-function createAnnotationExtension(annotations: Annotation[]) {
+interface AnnotationPluginState {
+  annotations: Annotation[];
+  decorations: DecorationSet;
+}
+
+function createAnnotationExtension() {
   return Extension.create({
     name: "annotationHighlight",
 
     addProseMirrorPlugins() {
       return [
-        new Plugin({
+        new Plugin<AnnotationPluginState>({
           key: annotationPluginKey,
           state: {
             init(_, { doc }) {
-              return buildDecorations(doc, annotations);
+              return {
+                annotations: [],
+                decorations: DecorationSet.create(doc, []),
+              };
             },
-            apply(tr, oldDecorations) {
-              if (tr.docChanged || tr.getMeta(annotationPluginKey)) {
-                return buildDecorations(tr.doc, annotations);
+            apply(tr, prevState) {
+              const nextAnnotations = tr.getMeta(annotationPluginKey) as
+                | Annotation[]
+                | undefined;
+              if (nextAnnotations !== undefined) {
+                return {
+                  annotations: nextAnnotations,
+                  decorations: buildDecorations(tr.doc, nextAnnotations),
+                };
               }
-              return oldDecorations.map(tr.mapping, tr.doc);
+              if (tr.docChanged) {
+                return {
+                  annotations: prevState.annotations,
+                  decorations: buildDecorations(tr.doc, prevState.annotations),
+                };
+              }
+              return {
+                annotations: prevState.annotations,
+                decorations: prevState.decorations.map(tr.mapping, tr.doc),
+              };
             },
           },
           props: {
             decorations(state) {
-              return this.getState(state) ?? DecorationSet.empty;
+              return this.getState(state)?.decorations ?? DecorationSet.empty;
             },
           },
         }),
@@ -120,7 +143,7 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 ) {
   const editor = useEditor({
     immediatelyRender: false,
-    extensions: [StarterKit, createAnnotationExtension(annotations)],
+    extensions: [StarterKit, createAnnotationExtension()],
     content,
     editable: !disabled,
     onUpdate: ({ editor: e }) => {
@@ -143,9 +166,15 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 
   useImperativeHandle(ref, () => ({
     scrollToAnnotation(id: string) {
-      const el = editor?.view.dom.querySelector(
-        `[data-annotation-id="${id}"]`
-      );
+      const nodes = editor?.view.dom.querySelectorAll("[data-annotation-id]");
+      if (!nodes) return;
+      let el: Element | null = null;
+      for (const node of nodes) {
+        if (node.getAttribute("data-annotation-id") === id) {
+          el = node;
+          break;
+        }
+      }
       if (!el) return;
       el.scrollIntoView({ behavior: "smooth", block: "center" });
       el.classList.add("annotation-pulse");
@@ -157,7 +186,7 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   useEffect(() => {
     if (!editor) return;
     const { tr } = editor.state;
-    tr.setMeta(annotationPluginKey, true);
+    tr.setMeta(annotationPluginKey, annotations);
     editor.view.dispatch(tr);
   }, [annotations, editor]);
 

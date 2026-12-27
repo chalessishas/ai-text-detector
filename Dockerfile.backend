@@ -12,11 +12,15 @@ RUN pip install --no-cache-dir \
     torch --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir \
     transformers \
+    sentencepiece \
+    protobuf \
     faiss-cpu \
     spacy \
     sentence-transformers \
     numpy \
+    scipy \
     scikit-learn \
+    xgboost \
     llama-cpp-python
 
 # Download spaCy model
@@ -29,8 +33,10 @@ COPY scripts/gateway.py scripts/gateway.py
 COPY entrypoint.sh entrypoint.sh
 RUN chmod +x entrypoint.sh
 
-# Copy XGBoost fusion model if available
+# Copy fusion & LR models
 COPY models/xgboost_fusion.pkl /app/models/xgboost_fusion.pkl
+COPY models/perplexity_lr_v3.pkl /app/models/perplexity_lr_v3.pkl
+COPY models/perplexity_lr_v2.pkl /app/models/perplexity_lr_v2.pkl
 
 # Data dirs (will be mounted as volume)
 RUN mkdir -p /data/models/detector /data/corpus
@@ -39,6 +45,6 @@ ENV HOST=0.0.0.0
 ENV CLASSIFIER_PATH=/data/models/detector
 ENV CORPUS_DIR=/data/corpus
 
-EXPOSE 5001 5002
+EXPOSE 8080 5001 5002
 
 CMD ["./entrypoint.sh"]

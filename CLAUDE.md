@@ -74,21 +74,27 @@ ai-text-detector/
 │       ├── prompts/writing/              # 7 system prompts (analyze, guide-step, guide-dialogue, expand, daily-tip, lab-rewrite, report[stub])
 │       └── writing/                      # types.ts, storage.ts, daily-tips.ts, lab-examples.ts
 ├── scripts/
-│   ├── perplexity.py                     # Detection server (port 5001): llama3.2:1b + DeBERTa + XGBoost fusion
-│   ├── humanizer.py                      # Humanize server (port 5002): FAISS + spaCy + 7 methods
-│   ├── train_xgboost_fusion.py           # Train XGBoost meta-learner (needs running detection server)
-│   ├── train_detector_v5_colab.ipynb     # Colab: DeBERTa v5 adversarial retraining (GPU required)
+│   ├── perplexity.py                     # Detection server (port 5001): PPL (MLX/llama-cpp) + DeBERTa (v6 binary / v4-v5 4-class) + LR v3 + XGBoost fusion + GET /health
+│   ├── humanizer.py                      # Humanize server (port 5002): FAISS + spaCy + 7 corpus-grounded methods + GET /health
+│   ├── gateway.py                        # Threading HTTP gateway routing /detect → :5001, /humanize → :5002, /health
+│   ├── prepare_v6_cleaned.py             # Deduplicate, supplement (PERSUADE 2.0 + ESL + COLING multi-model AI), leak-free train/val/holdout builder
+│   ├── train_runpod_v6.py                # DeBERTa-v3-large binary + 8-domain DANN trainer (weighted CE [1.5,1.0], MAX_LEN=768, patience=3, exact HF export parity)
+│   ├── eval_holdout_v6.py                # Standalone holdout + red-team + FPR suite evaluator (supports both 2-class v6 and 4-class v4/v5)
+│   ├── train_xgboost_fusion.py           # Leak-free OOD XGBoost meta-learner trainer (C2/H4 hardened)
+│   ├── build_dataset_v6.py               # Deduplicated HF human dataset collector + DeepSeek clean/adversarial generator
 │   ├── calibrate_detector.py             # Calibrate PPL thresholds using dataset_v4.jsonl
-│   ├── generate_dataset.py               # Dataset gen: 23 models × 6 styles × 20 topics
+│   ├── generate_dataset.py               # Legacy v4 multi-model dataset generator
 │   └── build_corpus_colab.py             # Colab: build 50M sentence FAISS index
 ├── models/
-│   ├── detector/ → detector_v5/ (or v4)   # DeBERTa weights (738MB, symlink; v5 preferred)
-│   ├── xgboost_fusion.pkl                # XGBoost meta-learner (94.6% OOD accuracy)
+│   ├── detector_v6/ (preferred) → v5/v4  # DeBERTa weights (excluded from git; auto-resolved v6 > v5 > v4 > detector)
+│   ├── xgboost_fusion.pkl                # Fusion meta-learner (6 continuous features)
 │   └── perplexity_lr_v3.pkl              # LR model (24 features, 86.1% CV)
 ├── tests/
-│   ├── test_detector.py                  # 27 core detection tests
-│   ├── test_redteam.py                   # 35 red team adversarial tests
-│   └── test_e2e.py                       # 12 full-stack E2E tests
+│   ├── test_unit.py                      # Offline unit tests (stat_score, preprocessing, binary/4-class classify_text, dataset hygiene, DANN mapping)
+│   ├── test_detector.py                  # 27 core detection tests (env-configurable DETECTOR_URL)
+│   ├── test_redteam.py                   # 35 red team adversarial tests (env-configurable DETECTOR_URL)
+│   ├── test_fpr.py                       # 49-sample diverse human FPR suite (env-configurable DETECTOR_URL)
+│   └── test_e2e.py                       # 12 full-stack E2E tests (env-configurable FRONTEND_URL / DETECTOR_BASE_URL / HUMANIZER_URL)
 ├── corpus/                               # FAISS index (2.8GB) + sentences.jsonl (6.7GB)
 ├── docs/research/                        # 7 research reports (detection, deployment, data, costs)
 ├── Dockerfile.backend                    # Docker for detection + humanizer

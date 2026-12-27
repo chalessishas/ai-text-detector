@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { BlockInstance, BlockType, BlockCategory, BlockPreset } from "@/lib/writing/blocks";
+import type { BlockInstance, BlockType, BlockPreset } from "@/lib/writing/blocks";
 import {
   BLOCK_CATALOG,
   BLOCK_PRESETS,

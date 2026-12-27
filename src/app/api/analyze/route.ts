@@ -23,7 +23,13 @@ const MAX_TEXT_LENGTH = 10000;
 
 export async function POST(req: NextRequest) {
   try {
-    const { text } = await req.json();
+    let body: { text?: unknown };
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+    const { text } = body ?? {};
 
     if (!text || typeof text !== "string" || text.trim().length === 0) {
       return NextResponse.json({ error: "Text is required" }, { status: 400 });

@@ -9,12 +9,13 @@ Requires all services running:
 Run with: pytest tests/test_e2e.py -v
 """
 import json
+import os
 import urllib.request
 import pytest
 
-FRONTEND = "http://localhost:3000"
-DETECTOR = "http://127.0.0.1:5001"
-HUMANIZER = "http://127.0.0.1:5002"
+FRONTEND = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+DETECTOR = os.environ.get("DETECTOR_BASE_URL", "http://127.0.0.1:5001")
+HUMANIZER = os.environ.get("HUMANIZER_URL", "http://127.0.0.1:5002")
 
 
 def _get(url, timeout=10):
@@ -142,13 +143,17 @@ class TestHumanizerAPI:
     def check_humanizer(self):
         """Skip all tests if humanizer server is not running."""
         import socket
+        from urllib.parse import urlparse
+        parsed = urlparse(HUMANIZER)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 5002
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             s.settimeout(2)
-            s.connect(("127.0.0.1", 5002))
+            s.connect((host, port))
             s.close()
         except (ConnectionRefusedError, socket.timeout, OSError):
-            pytest.skip("Humanizer server not running on port 5002")
+            pytest.skip(f"Humanizer server not running on {host}:{port}")
 
     def test_humanize_via_proxy(self):
         status, result = _post(f"{FRONTEND}/api/humanize", {
